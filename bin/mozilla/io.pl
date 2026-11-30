@@ -1728,11 +1728,13 @@ sub print_form {
     
     %queued = split / /, $form->{queued};
 
-    if ($filename = $queued{$form->{formname}}) {
+    $filename = $queued{$form->{formname}};
+    if ($filename && $form->valid_spoolfile($filename)) {
       $form->{queued} =~ s/$form->{formname} $filename//;
       unlink "$spool/$filename";
       $filename =~ s/\..*$//g;
     } else {
+      $form->{queued} =~ s/$form->{formname} $filename// if $filename;
       $filename = time;
       $filename .= int rand 10000;
     }

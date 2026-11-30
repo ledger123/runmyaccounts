@@ -1,6 +1,19 @@
-use vars qw($userspath $spool $memberfile $templates $sendmail $language $sid $latex %printer $gzipi $debuglatex $dump_variables $debits_credits_footer $ip_whitelist $menufile $noreply $apikey);
+use vars qw($userspath $spool $memberfile $templates $sendmail $language $sid $latex %printer $gzipi $debuglatex $dump_variables $debits_credits_footer $ip_whitelist $menufile $noreply $apikey $admin_password);
 
 $noreply = 'noreply@munshi10.net';
+
+# Password for the "root login" administration account used by admin.pl
+# (dataset/user administration). This is the ONLY way to provision the
+# admin password: it must be set here by an administrator (or the
+# installer), never via the web login form. If this is left empty/unset,
+# admin.pl refuses all access until it is configured.
+#
+# Once the admin logs in successfully the password is also stored
+# (hashed) in users/members.db and can be rotated later via
+# Administration > Change Password; this setting only guards the very
+# first login (e.g. a fresh install, a restored server, or a deleted
+# members.db).
+$admin_password = "";
 
 $ip_whitelist = "31.216.40.164";
 

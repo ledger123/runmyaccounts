@@ -3365,7 +3365,7 @@ sub do_print_reminder {
 					"SELECT spoolfile FROM status WHERE trans_id = $form->{id}"
 				);
 
-				if ($filename) {
+				if ($filename && $form->valid_spoolfile($filename)) {
 					unlink "$spool/$filename";
 					$filename =~ s/\..*$//g;
 				}
@@ -3392,7 +3392,8 @@ sub do_print_reminder {
 					id        => $form->{id}
 				);
 				$dbh->do(
-qq|UPDATE status SET spoolfile='$filename' WHERE trans_id = $form->{id}|
+					qq|UPDATE status SET spoolfile=? WHERE trans_id = $form->{id}|,
+					undef, $filename
 				);
 			}
   			$form->parse_template(\%myconfig, $tmppath, $debuglatex, $noreply, $apikey);

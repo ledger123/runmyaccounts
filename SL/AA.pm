@@ -879,7 +879,7 @@ sub delete_transaction {
 
     if ($rc) {
         foreach $spoolfile (@spoolfiles) {
-            unlink "$spool/$spoolfile" if $spoolfile;
+            unlink "$spool/$spoolfile" if $form->valid_spoolfile($spoolfile);
         }
     }
 

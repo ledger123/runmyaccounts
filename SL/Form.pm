@@ -6363,6 +6363,13 @@ sub get_partsgroup {
 
 }
 
+sub valid_spoolfile {
+	my ( $self, $name ) = @_;
+
+	return 0 unless defined $name;
+	return $name =~ /^[A-Za-z0-9_-]+\.(pdf|ps)$/ ? 1 : 0;
+}
+
 sub update_status {
 	my ( $self, $myconfig ) = @_;
 
@@ -6373,23 +6380,20 @@ sub update_status {
 	my $dbh = $self->dbconnect_noauto($myconfig);
 
 	my %queued = split / +/, $self->{queued};
-	my $spoolfile =
-	  ( $queued{ $self->{formname} } )
-	  ? "'$queued{$self->{formname}}'"
-	  : 'NULL';
+	my $spoolfile = $queued{ $self->{formname} };
+	$spoolfile = undef unless $self->valid_spoolfile($spoolfile);
+
 	my $query = qq|DELETE FROM status
- 	         WHERE formname = '$self->{formname}'
-	         AND trans_id = $self->{id}|;
-	$dbh->do($query) || $self->dberror($query);
+ 	         WHERE formname = ?
+	         AND trans_id = ?|;
+	$dbh->do($query, undef, $self->{formname}, $self->{id}) || $self->dberror($query);
 
 	my $printed = ( $self->{printed} =~ /$self->{formname}/ ) ? "1" : "0";
 	my $emailed = ( $self->{emailed} =~ /$self->{formname}/ ) ? "1" : ( $self->{mark_as_sent} =~ /$self->{formname}/ ) ? "1" : "0";
 
 	$query = qq|INSERT INTO status (trans_id, printed, emailed,
-	      spoolfile, formname) VALUES ($self->{id}, '$printed',
-	      '$emailed', $spoolfile,
-	      '$self->{formname}')|;
-	$dbh->do($query) || $self->dberror($query);
+	      spoolfile, formname) VALUES (?, ?, ?, ?, ?)|;
+	$dbh->do($query, undef, $self->{id}, $printed, $emailed, $spoolfile, $self->{formname}) || $self->dberror($query);
 
 	$dbh->commit;
 	$dbh->disconnect;
@@ -6419,12 +6423,11 @@ sub save_status {
 			$printed = ( $self->{printed} =~ /$formname/ ) ? "1" : "0";
 			$emailed = ( $self->{emailed} =~ /$formname/ ) ? "1" : "0";
 
-			if ( $queued{$formname} ) {
+			if ( $queued{$formname} && $self->valid_spoolfile($queued{$formname}) ) {
 				$query = qq|INSERT INTO status (trans_id, printed, emailed,
 		    spoolfile, formname)
-		    VALUES ($self->{id}, '$printed', '$emailed',
-		    '$queued{$formname}', '$formname')|;
-				$dbh->do($query) || $self->dberror($query);
+		    VALUES (?, ?, ?, ?, ?)|;
+				$dbh->do($query, undef, $self->{id}, $printed, $emailed, $queued{$formname}, $formname) || $self->dberror($query);
 			}
 
 			$formnames  =~ s/$formname//;

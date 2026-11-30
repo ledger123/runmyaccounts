@@ -1000,18 +1000,19 @@ sub change_admin_password {
 
 sub change_password {
 
+  $form->error($locale->text('Password must not be empty!')) if $form->{new_password} eq '';
   $form->error($locale->text('Passwords do not match!')) if $form->{new_password} ne $form->{confirm_password};
-  
+
   $root->{password} = $form->{new_password};
-  
+
   $root->{'root login'} = 1;
   $root->{login} = "root login";
   $root->save_member($memberfile);
 
   $form->{password} = $form->{new_password};
   &create_config;
-  
-  $form->{callback} = "$form->{script}?action=list_users&path=$form->{path}&password=$form->{password}";
+
+  $form->{callback} = "$form->{script}?action=list_users&path=$form->{path}";
 
   $form->redirect($locale->text('Password changed!'));
 
@@ -1043,7 +1044,6 @@ sub check_password {
   if ($root->{password}) {
       
     if ($form->{password}) {
-      $form->{callback} .= "&password=$form->{password}" if $form->{callback};
       if ($root->{password} ne crypt $form->{password}, 'ro') {
 	&getpassword;
 	exit;
@@ -1101,20 +1101,36 @@ sub check_password {
       }
     }
   } else {
-    # No admin password set — if user submitted a password via the login form,
-    # set it as the new admin password and save it
-    if ($form->{password}) {
-      $root->{password} = crypt $form->{password}, 'ro';
-      $root->{'root login'} = 1;
-      $root->{login} = 'root login';
-      $root->{encrypted} = 1;
-      $root->save_member($memberfile);
-      &create_config;
-    } else {
-      # No password submitted and no password set — show password form
+    # No admin password is stored yet (fresh install, restored server, or a
+    # deleted/missing members.db). SECURITY: never let an anonymous request
+    # set the admin password itself — "first password submitted wins" is
+    # exactly the vulnerability this branch used to have. The admin password
+    # can only be provisioned out-of-band, via $admin_password in
+    # sql-ledger.conf (set by an administrator or the installer).
+    if (!defined($admin_password) || $admin_password eq '') {
+      $form->error($locale->text('No admin password is configured! Set $admin_password in sql-ledger.conf before using admin.pl.'));
+    }
+
+    if (!$form->{password}) {
+      # No password submitted yet — show the password form
       &adminlogin;
       exit;
     }
+
+    if (crypt($form->{password}, 'ro') ne crypt($admin_password, 'ro')) {
+      &getpassword;
+      exit;
+    }
+
+    # Submitted password matches the one configured in sql-ledger.conf:
+    # persist it (hashed) so subsequent logins go through the normal
+    # password-check branch above instead of this bootstrap path.
+    $root->{password} = crypt $admin_password, 'ro';
+    $root->{'root login'} = 1;
+    $root->{login} = 'root login';
+    $root->{encrypted} = 1;
+    $root->save_member($memberfile);
+    &create_config;
   }
 
 }

@@ -1766,15 +1766,19 @@ sub display_form {
   
   $form->error("$!: $form->{file}") unless -f $form->{file};
 
-  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'));
+  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates}, ($myconfig{acs} !~ /System--System/));
 
   $form->{title} = $form->{file};
 
   $form->{body} =~ s/<%include (.*?)%>/<a href=$form->{script}\?action=display_form&file=$myconfig{templates}\/$form->{code}\/$1&path=$form->{path}&login=$form->{login}>$1<\/a>/g;
 
-  # if it is anything but html
+  # if it is anything but html, escape it before showing it in <pre> - it's
+  # untrusted template content, not markup this page is allowed to render
   if ($form->{file} !~ /\.html$/) {
-    $form->{body} = "<pre>\n$form->{body}\n</pre>";
+    (my $body = $form->{body}) =~ s/&/&amp;/g;
+    $body =~ s/</&lt;/g;
+    $body =~ s/>/&gt;/g;
+    $form->{body} = "<pre>\n$body\n</pre>";
   }
     
   $form->header;
@@ -1811,7 +1815,7 @@ $form->{body}
 
 sub edit_template {
 
-  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'));
+  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates}, ($myconfig{acs} !~ /System--System/));
 
   $form->{title} = $locale->text('Edit Template');
   # convert &nbsp to &amp;nbsp;
@@ -1855,7 +1859,7 @@ $form->{body}
 
 sub save_template {
 
-  AM->save_template(\%$form, \@accessfolders, $locale->text('Access Denied!'));
+  AM->save_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates}, ($myconfig{acs} !~ /System--System/));
   $form->redirect($locale->text('Template saved!'));
   
 }

@@ -145,11 +145,11 @@ if ($form->{action}) {
 sub check_password {
 
   if ($ip_whitelist) {
-        print STDERR " HOST IP: $ENV{REMOTE_ADDR}";
         for my $ip (split /,/, $ip_whitelist) {
-                # print STDERR " listed IP: $ip";
-                if ( $ENV{REMOTE_ADDR} =~ /$ip/ ) {
-                        # ip is whitelisted
+                $ip =~ s/^\s+|\s+$//g;
+                next unless length $ip;
+                if ( $ENV{REMOTE_ADDR} eq $ip ) {
+                        # ip is whitelisted (exact match only, no substring/regex matching)
                         return;
                 }
         }
@@ -241,6 +241,17 @@ sub check_password {
 	exit;
       }
     }
+  } else {
+    # No password configured for this user: never treat that as "no check
+    # needed". Deny access outright instead of silently letting the
+    # request through from any IP.
+    if ($ENV{HTTP_USER_AGENT}) {
+      require "$form->{path}/pw.pl";
+      &getpassword;
+    } else {
+      $form->error($locale->text('Access Denied!'));
+    }
+    exit;
   }
 }
 
