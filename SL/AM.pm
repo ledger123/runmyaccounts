@@ -1354,6 +1354,8 @@ sub check_access {
 	s|~||g;
 	s|\.+/||g;
 	s|//|/|g;
+	# hidden files (.htaccess etc.) are web server configuration, not templates
+	$form->error("$_: $errormessage") if m{(^|/)\.};
 	$form->error("$_: $errormessage") unless /^$folderstring/ and -f $_;
 	$form->{file} = $_;
 }
@@ -1363,7 +1365,7 @@ sub load_template {
   shift;
 
   $self->check_access(@_);
-  open(TEMPLATE, "$form->{file}") or $form->error("$form->{file} : $!");
+  open(TEMPLATE, '<', $form->{file}) or $form->error("$form->{file} : $!");
 
   while (<TEMPLATE>) {
     $form->{body} .= $_;
@@ -1379,7 +1381,7 @@ sub save_template {
   shift;
 
   $self->check_access(@_);
-  open(TEMPLATE, ">$form->{file}") or $form->error("$form->{file} : $!");
+  open(TEMPLATE, '>', $form->{file}) or $form->error("$form->{file} : $!");
 
   # strip 
   $form->{body} =~ s/\r//g;
