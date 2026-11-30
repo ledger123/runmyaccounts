@@ -482,14 +482,16 @@ sub zip_spool {
   my $tmpfile = "$form->{login}.$fileid.zip";
 
   foreach my $i (1 .. $form->{rowcount}) {
+      # spoolfile_N comes from the request: only plain file names in $spool
+      next unless $form->{"spoolfile_$i"} =~ /^[\w-]+(\.[\w-]+)*$/;
       $_ = qq|$spool/$form->{"spoolfile_$i"}|;
       if ($form->{"ndx_$i"}) {
-	system("zip -q -u $spool/$tmpfile $_");
+	system("zip", "-q", "-u", "$spool/$tmpfile", $_);
 	#system("tar -cvf $spool/$tmpfile $_");
       }
   }
   
-  open(IN, "$spool/$tmpfile");
+  open(IN, '<', "$spool/$tmpfile");
   binmode(IN);
 
   print qq|Content-Type: application/zip
