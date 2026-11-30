@@ -1571,12 +1571,8 @@ sub im_payment {
 
 sub import_file {
 
-  open(FH, "$userspath/$form->{tmpfile}") or $form->error("$userspath/$form->{tmpfile} : $!");
-  while (<FH>) {
-    $form->{data} .= $_;
-  }
-  close(FH);
-  unlink "$userspath/$form->{tmpfile}";
+  # the uploaded file arrives in $form->{data}; tmpfile was only ever set
+  # by the request and must not be used as a path (or a pipe) to read from
 
   #$form->error($locale->text('Import File missing!')) unless $form->{filename};
   $form->error($locale->text('No data!'))             unless $form->{data};

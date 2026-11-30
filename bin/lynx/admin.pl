@@ -1696,12 +1696,10 @@ sub software_administration {
   my @branches = `git branch -v`;
 
   $form->{title} = "SQL-Ledger ".$locale->text('Accounting')." / ".$locale->text('Software Administration');
-  $msg &&= "<pre>$msg</pre>"; 
   $form->header;
 
   print qq|
 <body class="admin">
-$msg
 <center>
 <h2>$form->{title}</h2>
 
@@ -1710,19 +1708,16 @@ $msg
 <input type="hidden" name="callback" value="$script?action=list_users&path=$form->{path}">
 <table>
   <tr class="listheading">
-    <th colspan=4>|.$locale->text('Local branches').qq|</th>
+    <th colspan=3>|.$locale->text('Local branches').qq|</th>
   <tr>|;
   for (@branches) {
   	my ( $active, $name, $commit ) = /(.).(.*?)\s+(.*?)\s+/;
-  	my $link = $active eq '*' ?
-  	  '' : "<a href=\"$script?action=switch_branch&branch=$name&path=$form->{path}\">".$locale->text('Switch branch')."</a>";
   	$i++; $i %= 2;
   	print qq|
   <tr class="listrow$i">
     <td>$active</td>
     <td>$name</td>
     <td>$commit</td>
-    <td>$link</td>
   </tr>
 |;
   }
@@ -1731,7 +1726,7 @@ $msg
     <td>&nbsp;</td>
   </tr>
   <tr>
-    <td colspan="4">
+    <td colspan="3">
       <input class="submit" type="submit" name="action" value="|.$locale->text('Update Software').qq|">
       <input class="submit" type="submit" name="action" value="|.$locale->text('Main Menu').qq|">
     </td>
@@ -1743,12 +1738,6 @@ $msg
 </body>
 </html>
 |;
-}
-
-sub switch_branch {
-  my $newbranch = $form->{branch};
-  $msg = `sudo git checkout $newbranch 2>&1`;
-  &software_administration;
 }
 
 sub update_software {

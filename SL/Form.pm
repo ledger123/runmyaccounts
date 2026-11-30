@@ -85,6 +85,9 @@ sub new {
 		for ( keys %$self ) { $self->{$_} = unescape( "", $self->{$_} ) }
 	}
 
+	# the output destination (file or pipe) is only ever set by the application
+	delete $self->{OUT};
+
 	if ( substr( $self->{action}, 0, 1 ) !~ /( |\.)/ ) {
 		$self->{action} = lc $self->{action};
 		$self->{action} =~ s/( |-|,|\#|\/|\.$)/_/g;
@@ -3400,7 +3403,14 @@ sub redirect {
 			$self->{callback} .= "&encpassword=$self->{encpassword}";
 		}
 		my ( $script, $argv ) = split( /\?/, $self->{callback} );
-		exec( "perl", $script, $argv );
+
+		# callback comes from the request: only re-run one of the frontend
+		# scripts, never pass perl switches (-e, -M) or other files to perl
+		if ( $script =~ /^[a-z]+\.pl$/ && -f $script && -f "bin/mozilla/$script" ) {
+			exec( "perl", $script, $argv );
+		}
+
+		$self->info($msg);
 
 	}
 	else {
@@ -3657,13 +3667,19 @@ sub parse_template {
 
 	$self->{debuglatex} = $debuglatex;
 
-	if ( -f "$self->{templates}/$self->{language_code}/$self->{IN}" ) {
-		open( IN, "$self->{templates}/$self->{language_code}/$self->{IN}" )
+	# IN, language_code and fileid come from the request and end up in file
+	# names and in the shell commands (latex, dvips, mv) further down
+	$self->error("Invalid template!") unless $self->{IN} =~ /^[\w-]+(\.[\w-]+)*$/;
+	my $language_code = ( $self->{language_code} =~ /^[\w-]+$/ ) ? $self->{language_code} : "";
+	( my $fileidsuffix = $self->{fileid} ) =~ s/\W+//g;
+
+	if ( -f "$self->{templates}/$language_code/$self->{IN}" ) {
+		open( IN, '<', "$self->{templates}/$language_code/$self->{IN}" )
 		  or $self->error(
-			"$self->{templates}/$self->{language_code}/$self->{IN} : $!");
+			"$self->{templates}/$language_code/$self->{IN} : $!");
 	}
 	else {
-		open( IN, "$self->{templates}/$self->{IN}" )
+		open( IN, '<', "$self->{templates}/$self->{IN}" )
 		  or $self->error("$self->{templates}/$self->{IN} : $!");
 	}
 
@@ -3674,7 +3690,7 @@ sub parse_template {
 	# for postscript we store a copy in a temporary file
 	my $fileid  = time;
 	my $tmpfile = $self->{IN};
-	$tmpfile =~ s/\./_$self->{fileid}./ if $self->{fileid};
+	$tmpfile =~ s/\./_$fileidsuffix./ if $fileidsuffix;
 	$self->{tmpfile} = "$tmppath/${fileid}_${tmpfile}";
 
 	if ( $self->{format} =~ /(postscript|pdf)/ || $self->{media} eq 'email' ) {
@@ -3683,7 +3699,7 @@ sub parse_template {
 	}
 
 	if ( $self->{OUT} ) {
-		open( OUT, "$self->{OUT}" ) or $self->error("$self->{OUT} : $!");
+		$self->open_out( $self->{OUT}, $tmppath ) or $self->error("$self->{OUT} : $!");
 	}
 	else {
 		open( OUT, ">-" ) or $self->error("STDOUT : $!");
@@ -3929,19 +3945,20 @@ sub parse_template {
 
 				# remove / .. for security reasons
 				$var =~ s/(\/|\.\.)//g;
+				$var =~ s/^\s+|\s+$//g;
 
 				# assume loop after 10 includes of the same file
 				next if $include{$var} > 10;
 
 				unless (
-					open( INC, "$self->{templates}/$self->{language_code}/$var"
+					open( INC, '<', "$self->{templates}/$language_code/$var"
 					)
 				  )
 				{
 					$err = $!;
 					$self->cleanup;
 					$self->error(
-						"$self->{templates}/$self->{language_code}/$var : $err"
+						"$self->{templates}/$language_code/$var : $err"
 					);
 				}
 				unshift( @_, <INC> );
@@ -4102,7 +4119,7 @@ sub parse_template {
 				$mail->{message} .= "$br\n-- $br\n$myconfig->{signature}\n$br"
 				  if $myconfig->{signature};
 
-				unless ( open( IN, $self->{tmpfile} ) ) {
+				unless ( open( IN, '<', $self->{tmpfile} ) ) {
 					$err = $!;
 					$self->cleanup;
 					$self->error("$self->{tmpfile} : $err");
@@ -4144,7 +4161,7 @@ sub parse_template {
 		else {
 
 			$self->{OUT} = $out;
-			unless ( open( IN, $self->{tmpfile} ) ) {
+			unless ( open( IN, '<', $self->{tmpfile} ) ) {
 				$err = $!;
 				$self->cleanup;
 				$self->error("$self->{tmpfile} : $err");
@@ -4155,7 +4172,7 @@ sub parse_template {
 			chdir("$self->{cwd}");
 
 			if ( $self->{OUT} ) {
-				unless ( open( OUT, $self->{OUT} ) ) {
+				unless ( $self->open_out( $self->{OUT}, $tmppath ) ) {
 					$err = $!;
 					$self->cleanup;
 					$self->error("$self->{OUT} : $err");
@@ -4189,6 +4206,46 @@ Content-Disposition: attachment; filename="$self->{tmpfile}"\n\n|;
 
 	}
 
+}
+
+# OUT can still reach the form from the request (e.g. a restored previousform),
+# so only the destinations the application builds itself are accepted: the
+# configured sendmail and printer commands, and plain files in the spool or
+# tmp directory. Returns the mode and target for a 3-arg open, or nothing.
+sub out_destination {
+	my ( $self, $out, @dirs ) = @_;
+
+	if ( $out =~ /^\s*\|\s*(\S.*?)\s*$/s ) {
+		my $command = $1;
+		for my $allowed ( $main::sendmail, map { "| $_" } values %main::printer ) {
+			next unless defined $allowed && $allowed =~ /^\s*\|?\s*(\S.*?)\s*$/s;
+			my $template = $1;
+
+			# printer commands may contain <%fax%> etc., filled in from the form
+			my $pattern = join '[\w .+@/:,-]*', map { quotemeta } split /<%.*?%>/, $template, -1;
+			return ( '|-', $command ) if $command =~ /^$pattern\z/;
+		}
+	}
+	elsif ( $out =~ /^\s*>\s*(.+?)\s*$/s ) {
+		my $file = $1;
+		for my $dir ( grep { defined && length } $main::spool, @dirs ) {
+			return ( '>', $file ) if $file =~ /^\Q$dir\E\/[\w-]+(\.[\w-]+)*\z/;
+		}
+	}
+
+	return;
+}
+
+# open the OUT filehandle used by parse_template
+sub open_out {
+	my ( $self, $out, @dirs ) = @_;
+
+	my ( $mode, $target ) = $self->out_destination( $out, @dirs );
+	return open( OUT, $mode, $target ) if $mode;
+
+	require Errno;
+	$! = Errno::EINVAL();
+	return 0;
 }
 
 sub string_abbreviate {
@@ -4640,7 +4697,7 @@ sub cleanup {
 
 		my @err = ();
 		if ( -f "$self->{errfile}" ) {
-			open( FH, "$self->{errfile}" );
+			open( FH, '<', "$self->{errfile}" );
 			@err = <FH>;
 			close(FH);
 		}
@@ -4665,7 +4722,7 @@ sub rerun_latex {
 
 	my $a = 0;
 	if ( -f "$self->{errfile}" ) {
-		open( FH, "$self->{errfile}" );
+		open( FH, '<', "$self->{errfile}" );
 		$a = grep /(longtable Warning:|Warning:.*?LastPage)/, <FH>;
 		close(FH);
 	}
