@@ -1000,18 +1000,19 @@ sub change_admin_password {
 
 sub change_password {
 
+  $form->error($locale->text('Password must not be empty!')) if $form->{new_password} eq '';
   $form->error($locale->text('Passwords do not match!')) if $form->{new_password} ne $form->{confirm_password};
-  
+
   $root->{password} = $form->{new_password};
-  
+
   $root->{'root login'} = 1;
   $root->{login} = "root login";
   $root->save_member($memberfile);
 
   $form->{password} = $form->{new_password};
   &create_config;
-  
-  $form->{callback} = "$form->{script}?action=list_users&path=$form->{path}&password=$form->{password}";
+
+  $form->{callback} = "$form->{script}?action=list_users&path=$form->{path}";
 
   $form->redirect($locale->text('Password changed!'));
 
@@ -1043,7 +1044,6 @@ sub check_password {
   if ($root->{password}) {
       
     if ($form->{password}) {
-      $form->{callback} .= "&password=$form->{password}" if $form->{callback};
       if ($root->{password} ne crypt $form->{password}, 'ro') {
 	&getpassword;
 	exit;
@@ -1101,20 +1101,37 @@ sub check_password {
       }
     }
   } else {
-    # No admin password set — if user submitted a password via the login form,
-    # set it as the new admin password and save it
-    if ($form->{password}) {
-      $root->{password} = crypt $form->{password}, 'ro';
-      $root->{'root login'} = 1;
-      $root->{login} = 'root login';
-      $root->{encrypted} = 1;
-      $root->save_member($memberfile);
-      &create_config;
-    } else {
-      # No password submitted and no password set — show password form
+    # No admin password is stored yet (fresh install, restored server, or a
+    # deleted/missing members.db). SECURITY: never let an anonymous request
+    # set the admin password itself — "first password submitted wins" is
+    # exactly the vulnerability this branch used to have. The admin password
+    # can only be provisioned out-of-band, via $admin_password in
+    # sql-ledger.conf (set by an administrator or the installer).
+    if (!defined($admin_password) || $admin_password eq '') {
+      $form->error($locale->text('No admin password is configured! Set $admin_password in sql-ledger.conf before using admin.pl.'));
+    }
+
+    if (!$form->{password}) {
+      # No password submitted yet — show the password form
       &adminlogin;
       exit;
     }
+
+    # compare the full strings: DES crypt() only looks at the first 8 chars
+    if ($form->{password} ne $admin_password) {
+      &getpassword;
+      exit;
+    }
+
+    # Submitted password matches the one configured in sql-ledger.conf:
+    # persist it (hashed) so subsequent logins go through the normal
+    # password-check branch above instead of this bootstrap path.
+    $root->{password} = crypt $admin_password, 'ro';
+    $root->{'root login'} = 1;
+    $root->{login} = 'root login';
+    $root->{encrypted} = 1;
+    $root->save_member($memberfile);
+    &create_config;
   }
 
 }
@@ -1686,12 +1703,10 @@ sub software_administration {
   my @branches = `git branch -v`;
 
   $form->{title} = "SQL-Ledger ".$locale->text('Accounting')." / ".$locale->text('Software Administration');
-  $msg &&= "<pre>$msg</pre>"; 
   $form->header(0, 0, $locale);
 
   print qq|
 <body class="admin">
-$msg
 <center>
 <h2>$form->{title}</h2>
 
@@ -1700,19 +1715,16 @@ $msg
 <input type="hidden" name="callback" value="$script?action=list_users&path=$form->{path}">
 <table>
   <tr class="listheading">
-    <th colspan=4>|.$locale->text('Local branches').qq|</th>
+    <th colspan=3>|.$locale->text('Local branches').qq|</th>
   <tr>|;
   for (@branches) {
   	my ( $active, $name, $commit ) = /(.).(.*?)\s+(.*?)\s+/;
-  	my $link = $active eq '*' ?
-  	  '' : "<a href=\"$script?action=switch_branch&branch=$name&path=$form->{path}\">".$locale->text('Switch branch')."</a>";
   	$i++; $i %= 2;
   	print qq|
   <tr class="listrow$i">
     <td>$active</td>
     <td>$name</td>
     <td>$commit</td>
-    <td>$link</td>
   </tr>
 |;
   }
@@ -1721,7 +1733,7 @@ $msg
     <td>&nbsp;</td>
   </tr>
   <tr>
-    <td colspan="4">
+    <td colspan="3">
       <input class="submit" type="submit" name="action" value="|.$locale->text('Update Software').qq|">
       <input class="submit" type="submit" name="action" value="|.$locale->text('Main Menu').qq|">
     </td>
@@ -1733,12 +1745,6 @@ $msg
 </body>
 </html>
 |;
-}
-
-sub switch_branch {
-  my $newbranch = $form->{branch};
-  $msg = `sudo git checkout $newbranch 2>&1`;
-  &software_administration;
 }
 
 sub update_software {

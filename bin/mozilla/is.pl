@@ -594,7 +594,7 @@ sub form_header {
 </tr>
 |;
 
-  $form->hide_form(map { "shipto$_" } qw(name address1 address2 city state zipcode country contact phone fax email));
+  $form->hide_form(map { "shipto$_" } qw(name address1 streetname buildingnumber address2 city state zipcode country contact phone fax email));
   $form->hide_form(qw(city state country message email subject cc bcc taxaccounts dcn));
   
   foreach $accno (split / /, $form->{taxaccounts}) { $form->hide_form(map { "${accno}_$_" } qw(rate description taxnumber)) }
@@ -1081,7 +1081,15 @@ sub update {
   }
   
   $totalpaid = $form->{discount_paid};
-  
+
+  # Capture the empty extra payment row's account/method BEFORE the loop below
+  # deletes AR_paid_$paidaccounts; otherwise form_footer would render an empty
+  # dropdown, falling back to the first option and losing the user's choice.
+  unless ($form->{firsttime}) {
+    $form->{payment_accno}  = $form->escape($form->{"AR_paid_$form->{paidaccounts}"}, 1);
+    $form->{payment_method} = $form->escape($form->{"paymentmethod_$form->{paidaccounts}"}, 1);
+  }
+
   $j = 1;
   for $i (1 .. $form->{paidaccounts}) {
     if ($form->{"paid_$i"}) {
@@ -1102,9 +1110,6 @@ sub update {
     }
   }
   
-  $form->{payment_accno} = $form->escape($form->{"AR_paid_$form->{paidaccounts}"},1);
-  $form->{payment_method} = $form->escape($form->{"paymentmethod_$form->{paidaccounts}"},1);
-
   $form->{paidaccounts} = $j;
 
   $i = $form->{rowcount};

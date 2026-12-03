@@ -879,7 +879,7 @@ sub delete_transaction {
 
     if ($rc) {
         foreach $spoolfile (@spoolfiles) {
-            unlink "$spool/$spoolfile" if $spoolfile;
+            unlink "$spool/$spoolfile" if $form->valid_spoolfile($spoolfile);
         }
     }
 
@@ -900,6 +900,7 @@ sub transactions {
     my $table = 'ar';
     my $acc_trans_join;
     my $acc_trans_flds;
+    my $paidagg_join = '';
 
     my %defaults = $form->get_defaults( $dbh, \@{ [ 'precision', 'company' ] } );
     for ( keys %defaults ) { $form->{$_} = $defaults{$_} }
@@ -915,33 +916,46 @@ sub transactions {
     ( $form->{transdatefrom}, $form->{transdateto} ) = $form->from_to( $form->{year}, $form->{month}, $form->{interval} ) if $form->{year} && $form->{month};
 
     if ( $form->{outstanding} ) {
+        # Aggregate the paid/discount postings once per transaction (same
+        # pattern as the taxsum join below). This lets the open-items filter
+        # run inside the paginated SQL (count + id page + main query) instead
+        # of being applied in Perl after the page was already cut, which made
+        # fully-paid rows count towards the page/total and then get dropped,
+        # leaving short pages and an inflated page count.
+        $paidagg_join = qq|
+	    LEFT JOIN (SELECT pac.trans_id, SUM(pac.amount) AS paidsum
+			 FROM acc_trans pac
+			 JOIN chart pc ON (pc.id = pac.chart_id)
+			 WHERE pac.approved = '1'|;
+        $paidagg_join .= qq|
+			 AND pac.transdate <= '$form->{transdateto}'| if $form->{transdateto};
+        $paidagg_join .= qq|
+			 AND (pc.link LIKE '%${ARAP}_paid%'
+			 OR pc.link LIKE '%${ARAP}_discount%'
+			 OR pc.link = '')
+			 GROUP BY pac.trans_id) paidsum ON (paidsum.trans_id = a.id)|;
+
         $paid = qq|CASE WHEN ROUND(a.fxamount::numeric, $form->{precision}) = ROUND(a.fxpaid::numeric, $form->{precision}) AND a.fxpaid != 0 AND a.paid != 0 |;
         $paid .= qq|
             AND a.datepaid <= '$form->{transdateto}'| if $form->{transdateto};
-        $paid .= qq|THEN a.amount ELSE (SELECT SUM(ac.amount) * -1 * $ml
-               FROM acc_trans ac
-	       JOIN chart c ON (c.id = ac.chart_id)
-	       WHERE ac.trans_id = a.id
-	       AND ac.approved = '1'|;
-        $paid .= qq|
-            AND ac.transdate <= '$form->{transdateto}'| if $form->{transdateto};
-        $paid .= qq|       
-			AND (c.link LIKE '%${ARAP}_paid%'
-	            OR c.link LIKE '%${ARAP}_discount%'
-		    OR c.link = ''|;
-        $paid .= qq|)) END|;
+        $paid .= qq|THEN a.amount ELSE paidsum.paidsum * -1 * $ml END|;
+
         $form->{summary} = 1;
         $form->{l_memo}  = "";
     }
 
-    my $taxfld = qq|SELECT sum(ac.amount)
-		  FROM acc_trans ac
-		  JOIN chart c ON (c.id = ac.chart_id)
-		  WHERE ac.trans_id = a.id
-		  AND ac.approved = '1'
-		  AND c.link LIKE '%_tax%'|;
-    $taxfld .= qq|
-               AND ac.transdate <= '$form->{transdateto}'| if $form->{transdateto};
+    # Per-transaction tax total, aggregated once and joined in (instead of a
+    # correlated subquery evaluated for every returned row).
+    my $taxsum_join = qq|
+	    LEFT JOIN (SELECT tac.trans_id, sum(tac.amount) AS taxamount
+			 FROM acc_trans tac
+			 JOIN chart tc ON (tc.id = tac.chart_id)
+			 WHERE tac.approved = '1'
+			 AND tc.link LIKE '%_tax%'|;
+    $taxsum_join .= qq|
+			 AND tac.transdate <= '$form->{transdateto}'| if $form->{transdateto};
+    $taxsum_join .= qq|
+			 GROUP BY tac.trans_id) taxsum ON (taxsum.trans_id = a.id)|;
 
     if ( !$form->{summary} || $form->{l_memo} ) {
         $acc_trans_flds = qq|, c.accno, ac.source,
@@ -959,7 +973,7 @@ sub transactions {
     }
 
     my $query = qq|SELECT a.id, a.invnumber, a.ordnumber, a.transdate,
-                 a.duedate, ($taxfld) * $ml AS tax,
+                 a.duedate, COALESCE(taxsum.taxamount, 0) * $ml AS tax,
 		 a.amount, ($paid) AS paid, a.fxamount, a.fxpaid,
 		 a.invoice, a.datepaid, a.terms, a.notes, a.intnotes,
 		 a.shipvia, a.waybill, a.shippingpoint,
@@ -969,16 +983,19 @@ sub transactions {
 		 a.ponumber, a.warehouse_id, w.description AS warehouse,
 		 a.description, a.dcn, pm.description AS paymentmethod,
 		 a.datepaid - a.duedate AS paymentdiff,
-		 ad.address1, ad.address2, ad.city, ad.zipcode, ad.country, vc.email
+		 ad.address1, ad.address2, ad.street_name AS streetname,
+		 ad.building_number AS buildingnumber, ad.city, ad.zipcode, ad.country, vc.email
 		 $acc_trans_flds
 	         FROM $table a
 	      JOIN $form->{vc} vc ON (a.$form->{vc}_id = vc.id)
-	      JOIN address ad ON (ad.trans_id = vc.id)
+	      |.$form->address_join('ad', 'vc.id').qq|
 	      LEFT JOIN employee e ON (a.employee_id = e.id)
 	      LEFT JOIN employee m ON (e.managerid = m.id)
 	      LEFT JOIN department d ON (a.department_id = d.id)
 	      LEFT JOIN warehouse w ON (a.warehouse_id = w.id)
 	      LEFT JOIN paymentmethod pm ON (pm.id = a.paymentmethod_id)
+	      $taxsum_join
+	      $paidagg_join
 	      $acc_trans_join
 	      |;
 
@@ -1131,9 +1148,135 @@ sub transactions {
 				WHERE lower(description) LIKE '$var'))|;
     }
 
+    # Open-items (outstanding) filter must be part of the SQL so the row count,
+    # the id page query and the main query all agree. Otherwise fully-paid
+    # transactions are counted and paginated, then dropped in Perl, producing
+    # short pages and an inflated page count.
+    if ( $form->{outstanding} ) {
+        $where .= qq| AND ROUND(a.amount::numeric, $form->{precision}) <> ROUND(COALESCE(($paid), 0)::numeric, $form->{precision})|;
+    }
+
+    # Global column sorting with page-number pagination. The chosen column
+    # (from the column header links) drives the ORDER BY of the whole result
+    # set, so sorting always applies across ALL matching data, not just the
+    # current page. a.id is appended as a deterministic tie-breaker and keeps
+    # the rows of one transaction grouped together for the summary loop below.
+    #
+    # A cheap first query selects one page of transaction ids in the requested
+    # order using LIMIT/OFFSET, then the main query only materialises the heavy
+    # joins for that page. Disabled for CSV export, which returns every row.
+    my %sortexpr = (
+        id             => 'a.id',
+        invnumber      => 'a.invnumber',
+        ordnumber      => 'a.ordnumber',
+        transdate      => 'a.transdate',
+        duedate        => 'a.duedate',
+        paid           => 'a.paid',
+        datepaid       => 'a.datepaid',
+        shipvia        => 'a.shipvia',
+        waybill        => 'a.waybill',
+        shippingpoint  => 'a.shippingpoint',
+        employee       => 'e.name',
+        name           => 'vc.name',
+        customernumber => "vc.$form->{vc}number",
+        vendornumber   => "vc.$form->{vc}number",
+        manager        => 'm.name',
+        curr           => 'a.curr',
+        department     => 'd.description',
+        ponumber       => 'a.ponumber',
+        warehouse      => 'w.description',
+        description    => 'a.description',
+        dcn            => 'a.dcn',
+        paymentmethod  => 'pm.description',
+        paymentdiff    => '(a.datepaid - a.duedate)',
+        amount         => 'a.amount',
+        netamount      => 'a.amount',
+    );
+
+    my $sortcol = $form->{sort};
+    my $dir;
+    if ( $sortcol && $sortexpr{$sortcol} ) {
+        $dir = ( uc( $form->{direction} ) eq 'ASC' ) ? 'ASC' : 'DESC';
+    }
+    else {
+        # No column chosen yet: default to newest first.
+        $sortcol = 'transdate';
+        $dir     = 'DESC';
+    }
+    my $orderexpr = $sortexpr{$sortcol} || 'a.transdate';
+    my $orderby   = "$orderexpr $dir, a.id $dir";
+    $form->{sort}      = $sortcol;
+    $form->{direction} = $dir;
+
+    # The sort/tie-break joins must be present in both queries so the id page
+    # and the main query order identically.
+    my $sort_join = qq|
+	      LEFT JOIN employee m ON (e.managerid = m.id)
+	      LEFT JOIN department d ON (a.department_id = d.id)
+	      LEFT JOIN warehouse w ON (a.warehouse_id = w.id)
+	      LEFT JOIN paymentmethod pm ON (pm.id = a.paymentmethod_id)|;
+
+    # "Display All" (pagesize=all) disables paging: skip the LIMIT/OFFSET block
+    # entirely so the main query returns every matching transaction and no
+    # page navigation is produced.
+    if ( $form->{l_csv} ne 'Y' && ( $form->{pagesize} || '' ) ne 'all' ) {
+        my $pagesize = $form->{pagesize};
+        $pagesize = 100 unless ( defined $pagesize && $pagesize =~ /^\d+$/ && $pagesize > 0 );
+        $pagesize = 100 if $pagesize > 100;
+
+        # Total number of matching transactions, so the UI can offer a jump to
+        # the last page. Counts distinct transaction ids to stay correct even
+        # when acc_trans multiplies rows.
+        my $countquery = qq|SELECT count(DISTINCT a.id)
+	         FROM $table a
+	      JOIN $form->{vc} vc ON (a.$form->{vc}_id = vc.id)
+	      LEFT JOIN employee e ON (a.employee_id = e.id)
+	      $sort_join
+	      $paidagg_join
+	      $acc_trans_join
+	      WHERE $where|;
+        my ($total_rows) = $dbh->selectrow_array($countquery);
+        $total_rows ||= 0;
+        my $last_page = int( ( $total_rows + $pagesize - 1 ) / $pagesize );
+        $last_page = 1 if $last_page < 1;
+
+        my $page = ( $form->{page} =~ /^\d+$/ && $form->{page} > 0 ) ? $form->{page} : 1;
+        $page = $last_page if $page > $last_page;
+        my $offset = ( $page - 1 ) * $pagesize;
+
+        my $idquery = qq|SELECT DISTINCT a.id, $orderexpr AS sortkey
+	         FROM $table a
+	      JOIN $form->{vc} vc ON (a.$form->{vc}_id = vc.id)
+	      LEFT JOIN employee e ON (a.employee_id = e.id)
+	      $sort_join
+	      $paidagg_join
+	      $acc_trans_join
+	      WHERE $where
+	      ORDER BY sortkey $dir, a.id $dir
+	      LIMIT $pagesize OFFSET $offset|;
+
+        my $idsth = $dbh->prepare($idquery);
+        $idsth->execute || $form->dberror($idquery);
+
+        my @pageids;
+        while ( my $idref = $idsth->fetchrow_hashref(NAME_lc) ) {
+            push @pageids, $idref->{id};
+        }
+        $idsth->finish;
+
+        # A full page means there may be more rows after this one.
+        $form->{total_rows}   = $total_rows;
+        $form->{last_page}    = $last_page;
+        $form->{current_page} = $page;
+        $form->{prev_page}    = $page - 1 if $page > 1;
+        $form->{next_page}    = $page + 1 if $page < $last_page;
+
+        $where .= @pageids ? " AND a.id IN (" . join( ',', @pageids ) . ")" : " AND a.id = 0";
+    }
+
     $query .= "
              WHERE $where
-             ORDER by $sortorder";
+             ORDER by $orderby";
     $form->{query} = $query;
 
     my $sth = $dbh->prepare($query);
@@ -1158,9 +1301,8 @@ sub transactions {
 
         $ref->{netamount} = $ref->{amount} - $ref->{tax};
 
-        if ( $form->{outstanding} ) {
-            next if $form->round_amount( $ref->{amount}, $form->{precision} ) == $form->round_amount( $ref->{paid}, $form->{precision} );
-        }
+        # The open-items filter is now applied in SQL (see $where above), so
+        # the page is already full of outstanding transactions here.
 
         for (qw(address1 address2 city zipcode country)) { $ref->{address} .= "$ref->{$_} " }
 
@@ -1319,7 +1461,8 @@ sub get_name {
     my $query = qq|SELECT c.name AS $form->{vc}, c.$form->{vc}number,
                  c.discount, c.creditlimit, c.terms,
                  c.email, c.cc, c.bcc, c.taxincluded,
-		 ad.address1, ad.address2, ad.city, ad.state,
+		 ad.address1, ad.address2, ad.street_name AS streetname,
+		 ad.building_number AS buildingnumber, ad.city, ad.state,
 		 ad.zipcode, ad.country, c.curr AS currency, c.language_code,
 	         $duedate AS duedate, c.notes AS intnotes,
 		 b.discount AS tradediscount, b.description AS business,
@@ -1541,7 +1684,8 @@ sub company_details {
 
     # get rest for the customer/vendor
     $form->{"$form->{vc}_id"} *= 1;
-    my $query = qq|SELECT ct.$form->{vc}number, ct.name, ad.address1, ad.address2, ad.post_office,
+    my $query = qq|SELECT ct.$form->{vc}number, ct.name, ad.address1, ad.address2,
+                 ad.street_name AS streetname, ad.building_number AS buildingnumber, ad.post_office,
                  ad.city, ad.state, ad.zipcode, ad.country,
 	         ct.contact, ct.phone as $form->{vc}phone,
 		 ct.fax as $form->{vc}fax,
@@ -1549,7 +1693,7 @@ sub company_details {
 		 ct.iban, ct.bic, ct.startdate, ct.enddate,
 		 ct.threshold, pm.description AS paymentmethod
 	         FROM $form->{vc} ct
-		 JOIN address ad ON (ad.trans_id = ct.id)
+		 |.$form->address_join('ad', 'ct.id').qq|
 		 LEFT JOIN paymentmethod pm ON (pm.id = ct.paymentmethod_id)
 	         WHERE ct.id = | . $form->dbclean( $form->{"$form->{vc}_id"} ) . qq||;
     my $sth = $dbh->prepare($query);
@@ -1580,8 +1724,18 @@ sub company_details {
     my %defaults = $form->get_defaults( $dbh, \@a );
     for (@a) { $form->{$_} = $defaults{$_} }
 
+    # company address for templates / QR invoice (mirror SL/IS.pm invoice_details)
+    my %companydefaults = $form->get_defaults( $dbh, \@{ [qw(address1 address2 city state zip country)] } );
+    $form->{companyaddress1} = $companydefaults{address1};
+    $form->{companyaddress2} = $companydefaults{address2};
+    $form->{companycity}     = $companydefaults{city};
+    $form->{companystate}    = $companydefaults{state};
+    $form->{companyzip}      = $companydefaults{zip};
+    $form->{companycountry}  = $companydefaults{country};
+
     if ( $form->{warehouse_id} *= 1 ) {
-        $query = qq|SELECT address1, address2, city, state, zipcode, country
+        $query = qq|SELECT address1, address2, street_name AS streetname, building_number AS buildingnumber,
+                city, state, zipcode, country
 		FROM address
 		WHERE trans_id = | . $form->dbclean( $form->{warehouse_id} ) . qq||;
         $sth = $dbh->prepare($query) || $form->dberror($query);
@@ -1607,11 +1761,58 @@ sub company_details {
         for ( keys %$ref ) { $form->{"bank$_"} = $ref->{$_} }
         $sth->finish;
 
-        for (qw(iban bic membernumber rvc dcn)) { $form->{$_} = $form->{"bank$_"} }
+        for (qw(iban bic membernumber rvc dcn qriban strdbkginf invdescriptionqr)) { $form->{$_} = $form->{"bank$_"} }
+
+            ( $form->{customeremail} ) = $dbh->selectrow_array(
+            qq|SELECT email FROM customer WHERE id = | . $form->dbclean( $form->{"$form->{vc}_id"} ) );
     }
 
-    $dbh->disconnect if $disconnect;
+    # QR-code variables for the Swiss QR invoice (mirror SL/IS.pm invoice_details)
+    $form->{qribanqr} = $form->{qriban};
+    $form->{qribanqr} =~ s/\s//g;
+    $form->{qribanqr} = $form->string_replace( $form->{qribanqr}, "%", "" );
 
+    $form->{companyqr} = substr( $form->{company}, 0, 70 );
+    $form->{companyqr} = $form->string_replace( $form->{companyqr}, "%", "" );
+
+    $form->{companyaddress1qr} = substr( $form->{companyaddress1}, 0, 70 );
+    $form->{companyaddress1qr} = $form->string_replace( $form->{companyaddress1qr}, "%", "" );
+
+    $form->{companyzipqr} = substr( $form->{companyzip}, 0, 16 );
+    $form->{companyzipqr} = $form->string_replace( $form->{companyzipqr}, "%", "" );
+
+    $form->{companycityqr} = substr( $form->{companycity}, 0, 35 );
+    $form->{companycityqr} = $form->string_replace( $form->{companycityqr}, "%", "" );
+
+    $form->{nameqr} = substr( $form->{name}, 0, 70 );
+    $form->{nameqr} = $form->string_replace( $form->{nameqr}, "%", "" );
+
+    $form->{address1qr} = substr( $form->{address1}, 0, 70 );
+    $form->{address1qr} = $form->string_replace( $form->{address1qr}, "%", "" );
+
+    $form->{zipcodeqr} = substr( $form->{zipcode}, 0, 16 );
+    $form->{zipcodeqr} = $form->string_replace( $form->{zipcodeqr}, "%", "" );
+
+    $form->{cityqr} = substr( $form->{city}, 0, 35 );
+    $form->{cityqr} = $form->string_replace( $form->{cityqr}, "%", "" );
+
+    my @nums = $form->{businessnumber} =~ /(\d+)/g;
+    $form->{businessnumberqr} = "";
+    for (@nums) { $form->{businessnumberqr} .= $_ }
+
+    $form->{invdescriptionqr} = $form->format_line( $myconfig, $form->{invdescriptionqr} );
+    $form->{invdescriptionqr} = $form->string_replace( $form->{invdescriptionqr}, "%", "" );
+    $form->{invdescriptionqr} = $form->string_abbreviate( $form->{invdescriptionqr}, 55 );
+    $form->{invdescriptionqr2} = $form->{invdescriptionqr};
+
+    $form->{strdbkginf} = $form->format_line( $myconfig, $form->{strdbkginf} );
+    $form->{strdbkginf} = substr( $form->{strdbkginf}, 0, 85 );
+    $form->{strdbkginf} = $form->string_replace( $form->{strdbkginf}, "%", "" );
+    $form->{strdbkginfqr} = $form->{strdbkginf};
+    $form->{strdbkginfline1qr} = substr( $form->{strdbkginfqr}, 0, 50 );
+    $form->{strdbkginfline2qr} = substr( $form->{strdbkginfqr}, 50, 85 );
+
+    $dbh->disconnect if $disconnect;
 }
 
 sub ship_to {
@@ -1628,6 +1829,8 @@ sub ship_to {
 
     my $query = qq|SELECT
                  s.shiptoname, s.shiptoaddress1, s.shiptoaddress2,
+                 s.shiptostreet_name AS shiptostreetname,
+                 s.shiptobuilding_number AS shiptobuildingnumber,
 		 s.shiptocity, s.shiptostate, s.shiptozipcode,
 		 s.shiptocountry, s.shiptocontact, s.shiptophone,
 		 s.shiptofax, s.shiptoemail
@@ -1636,6 +1839,8 @@ sub ship_to {
 		 UNION
 		 SELECT
 		 s.shiptoname, s.shiptoaddress1, s.shiptoaddress2,
+		 s.shiptostreet_name AS shiptostreetname,
+		 s.shiptobuilding_number AS shiptobuildingnumber,
 		 s.shiptocity, s.shiptostate, s.shiptozipcode,
 		 s.shiptocountry, s.shiptocontact, s.shiptophone,
 		 s.shiptofax, s.shiptoemail
@@ -1645,6 +1850,8 @@ sub ship_to {
 		 UNION
 		 SELECT
 		 s.shiptoname, s.shiptoaddress1, s.shiptoaddress2,
+		 s.shiptostreet_name AS shiptostreetname,
+		 s.shiptobuilding_number AS shiptobuildingnumber,
 		 s.shiptocity, s.shiptostate, s.shiptozipcode,
 		 s.shiptocountry, s.shiptocontact, s.shiptophone,
 		 s.shiptofax, s.shiptoemail
@@ -1657,6 +1864,8 @@ sub ship_to {
                  EXCEPT
 		 SELECT
 		 s.shiptoname, s.shiptoaddress1, s.shiptoaddress2,
+		 s.shiptostreet_name AS shiptostreetname,
+		 s.shiptobuilding_number AS shiptobuildingnumber,
 		 s.shiptocity, s.shiptostate, s.shiptozipcode,
 		 s.shiptocountry, s.shiptocontact, s.shiptophone,
 		 s.shiptofax, s.shiptoemail

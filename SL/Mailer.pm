@@ -136,7 +136,10 @@ sub send {
   $self->{charset} ||= "ISO-8859-1";
   
   if ($out) {
-    open(OUT, $out) or return "$out : $!";
+    # only the configured sendmail/printer commands or spool files
+    my ($mode, $target) = Form->out_destination($out);
+    return "$out : Invalid output" unless $mode;
+    open(OUT, $mode, $target) or return "$out : $!";
   } else {
     open(OUT, ">-") or return "STDOUT : $!";
   }

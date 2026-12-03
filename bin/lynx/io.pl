@@ -1717,11 +1717,14 @@ sub print_form {
     
     %queued = split / /, $form->{queued};
 
-    if ($filename = $queued{$form->{formname}}) {
-      $form->{queued} =~ s/$form->{formname} $filename//;
+    $filename = $queued{$form->{formname}};
+    if ($filename && $form->valid_spoolfile($filename)) {
+      $form->{queued} =~ s/\Q$form->{formname} $filename\E//;
       unlink "$spool/$filename";
       $filename =~ s/\..*$//g;
     } else {
+      # invalid (request-supplied) spool name: drop it, never touch the file
+      $form->{queued} =~ s/\Q$form->{formname} $filename\E// if $filename;
       $filename = time;
       $filename .= int rand 10000;
     }
@@ -1846,6 +1849,16 @@ sub ship_to {
 	  <td></td>
 	  <td></td>
 	  <td><input name=shiptoaddress2 size=35 maxlength=32 value="|.$form->quote($form->{shiptoaddress2}).qq|"></td>
+	</tr>
+	<tr>
+	  <td></td>
+	  <th align=right nowrap>|.$locale->text('Street').qq|</th>
+	  <td><input name=shiptostreetname size=35 maxlength=70 value="|.$form->quote($form->{shiptostreetname}).qq|"></td>
+	</tr>
+	<tr>
+	  <td></td>
+	  <th align=right nowrap>|.$locale->text('Building No.').qq|</th>
+	  <td><input name=shiptobuildingnumber size=10 maxlength=16 value="|.$form->quote($form->{shiptobuildingnumber}).qq|"></td>
 	</tr>
 	<tr>
 	  <td></td>

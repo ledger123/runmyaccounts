@@ -30,7 +30,9 @@ sub create_links {
 
   if ($form->{id} *= 1) {
     $query = qq/SELECT ct.*,
-                ad.id AS addressid, ad.address1, ad.address2, ad.city,
+                ad.id AS addressid, ad.address1, ad.address2,
+                ad.street_name AS streetname,
+                ad.building_number AS buildingnumber, ad.city,
 		ad.state, ad.zipcode, ad.country,
         ad.post_office,
         ad.is_migrated,
@@ -43,6 +45,8 @@ sub create_links {
 		bk.name AS bankname,
 		ad1.address1 AS bankaddress1,
 		ad1.address2 AS bankaddress2,
+		ad1.street_name AS bankstreetname,
+		ad1.building_number AS bankbuildingnumber,
 		ad1.city AS bankcity,
 		ad1.state AS bankstate,
 		ad1.zipcode AS bankzipcode,
@@ -51,7 +55,7 @@ sub create_links {
         ad1.is_migrated AS bankis_migrated,
 		ct.curr
                 FROM $form->{db} ct
-		LEFT JOIN address ad ON (ct.id = ad.trans_id)
+		/.$form->address_join('ad', 'ct.id').qq/
 		LEFT JOIN business b ON (ct.business_id = b.id)
 		LEFT JOIN dispatch d ON (ct.dispatch_id = d.id)
 		LEFT JOIN shipto s ON (ct.id = s.trans_id)
@@ -66,6 +70,11 @@ sub create_links {
   
     $ref = $sth->fetchrow_hashref(NAME_lc);
     for (keys %$ref) { $form->{$_} = $ref->{$_} }
+    # alias DB column names to the lowercase-no-underscore form keys
+    # used by the templates (mirrors the existing address1/bankaddress1/
+    # shiptoaddress1 convention)
+    $form->{shiptostreetname}     = delete $form->{shiptostreet_name};
+    $form->{shiptobuildingnumber} = delete $form->{shiptobuilding_number};
     $sth->finish;
     
     $query = qq|SELECT * FROM contact
@@ -404,8 +413,19 @@ sub save {
                 WHERE trans_id = $form->{id}|;
     $dbh->do($query) || $form->dberror($query);
    
+    # A stale contactid must not be reused for the INSERT below, it would
+    # otherwise collide with a contact belonging to a different customer/vendor.
+    if ($form->{contactid}) {
+      $query = qq|SELECT id FROM contact
+                  WHERE id = $form->{contactid}
+                  AND trans_id = $form->{id}|;
+      $form->{contactid} = 0 if ! $dbh->selectrow_array($query);
+    }
+
+    # Delete by trans_id, not by contactid: a save used to delete only the one
+    # contact row and insert anyway, leaving older duplicate contacts behind.
     $query = qq|DELETE FROM contact
-                WHERE id = $form->{contactid}|;
+                WHERE trans_id = $form->{id}|;
     $dbh->do($query) || $form->dberror($query);
  
     $query = qq|SELECT address_id
@@ -417,13 +437,28 @@ sub save {
                 WHERE id = $form->{id}|;
     $dbh->do($query) || $form->dberror($query);
    
+    # A stale addressid must not be reused for the INSERT below, it would
+    # otherwise claim a row belonging to a different customer/vendor.
+    if ($form->{addressid}) {
+      $query = qq|SELECT id FROM address
+                  WHERE id = $form->{addressid}
+                  AND trans_id = $form->{id}|;
+      $form->{addressid} = 0 if ! $dbh->selectrow_array($query);
+    }
+
+    # Delete by trans_id, not by addressid: a save with no addressid used to
+    # delete nothing and insert anyway, leaving a duplicate address behind.
+    # Bank addresses share the trans_id namespace and are removed separately.
     $query = qq|DELETE FROM address
-                WHERE id = $form->{addressid}|;
+                WHERE trans_id = $form->{id}
+                AND id NOT IN (SELECT address_id FROM bank
+                               WHERE address_id IS NOT NULL)|;
     $dbh->do($query) || $form->dberror($query);
     
     $bank_address_id *= 1;
     $query = qq|DELETE FROM address
-                WHERE trans_id = $bank_address_id|;
+                WHERE trans_id = $bank_address_id
+                AND id = $bank_address_id|;
     $dbh->do($query) || $form->dberror($query);
 		
     $query = qq|SELECT id FROM $form->{db}
@@ -488,14 +523,20 @@ sub save {
   }
   
   $form->{bankis_migrated} = ($form->{bankis_migrated}) ? '1' : '0';
-  for (qw(address1 address2 city state zipcode country)) {
+  for (qw(address1 streetname buildingnumber address2 city state zipcode country)) {
     if ($form->{"bank$_"}) {
+      my ($bank_street, $bank_building) = $form->resolve_address_parts(
+        $form->{bankstreetname}, $form->{bankbuildingnumber}, $form->{bankaddress1});
+      my $bank_address1 = $form->compose_addressline($bank_street, $bank_building);
       if ($bank_address_id) {
 	    $query = qq|INSERT INTO address (id, trans_id, address1, address2,
+		    street_name, building_number,
 		    city, state, zipcode, country, post_office, is_migrated) VALUES (
 		    $bank_address_id, $bank_address_id,
-		    |.$dbh->quote(uc $form->{bankaddress1}).qq|,
+		    |.$dbh->quote(defined $bank_address1 ? uc $bank_address1 : undef).qq|,
 		    |.$dbh->quote(uc $form->{bankaddress2}).qq|,
+		    |.$dbh->quote(defined $bank_street ? uc $bank_street : undef).qq|,
+		    |.$dbh->quote($bank_building).qq|,
 		    |.$dbh->quote(uc $form->{bankcity}).qq|,
 		    |.$dbh->quote(uc $form->{bankstate}).qq|,
 		    |.$dbh->quote(uc $form->{bankzipcode}).qq|,
@@ -517,10 +558,13 @@ sub save {
 	($bank_address_id) = $dbh->selectrow_array($query);
 
 	$query = qq|INSERT INTO address (id, trans_id, address1, address2,
+		    street_name, building_number,
 		    city, state, zipcode, country, post_office, is_migrated) VALUES (
 		    $bank_address_id, $bank_address_id,
-		    |.$dbh->quote(uc $form->{bankaddress1}).qq|,
+		    |.$dbh->quote(defined $bank_address1 ? uc $bank_address1 : undef).qq|,
 		    |.$dbh->quote(uc $form->{bankaddress2}).qq|,
+		    |.$dbh->quote(defined $bank_street ? uc $bank_street : undef).qq|,
+		    |.$dbh->quote($bank_building).qq|,
 		    |.$dbh->quote(uc $form->{bankcity}).qq|,
 		    |.$dbh->quote(uc $form->{bankstate}).qq|,
 		    |.$dbh->quote(uc $form->{bankzipcode}).qq|,
@@ -653,11 +697,17 @@ sub save {
   #  }
   #}
 
+  my ($cv_street, $cv_building) = $form->resolve_address_parts(
+    $form->{streetname}, $form->{buildingnumber}, $form->{address1});
+  my $cv_address1 = $form->compose_addressline($cv_street, $cv_building);
   $query = qq|INSERT INTO address ($id trans_id, address1, address2,
+              street_name, building_number,
               city, state, zipcode, country, post_office, is_migrated) VALUES ($var
 	      $form->{id},
-	      |.$dbh->quote($form->{address1}).qq|,
+	      |.$dbh->quote($cv_address1).qq|,
 	      |.$dbh->quote($form->{address2}).qq|,
+	      |.$dbh->quote($cv_street).qq|,
+	      |.$dbh->quote($cv_building).qq|,
 	      |.$dbh->quote($form->{city}).qq|,
 	      |.$dbh->quote($form->{state}).qq|,
 	      |.$dbh->quote($form->{zipcode}).qq|,
@@ -841,7 +891,7 @@ sub search {
 		 ct.occupation, ct.mobile, ct.gender, ct.typeofcontact
                  FROM $form->{db} c
 	      JOIN contact ct ON (ct.trans_id = c.id)
-	      LEFT JOIN address ad ON (ad.trans_id = c.id)
+	      |.$form->address_join('ad', 'c.id').qq|
 	      LEFT JOIN business b ON (c.business_id = b.id)
 	      LEFT JOIN dispatch d ON (c.dispatch_id = d.id)
 	      LEFT JOIN employee e ON (c.employee_id = e.id)
@@ -891,7 +941,7 @@ sub search {
 		  ct.occupation, ct.mobile, ct.gender, ct.typeofcontact
 		  FROM $form->{db} c
 	        JOIN contact ct ON (ct.trans_id = c.id)
-		JOIN address ad ON (ad.trans_id = c.id)
+		|.$form->address_join('ad', 'c.id').qq|
 		JOIN $ar a ON (a.$form->{db}_id = c.id)
 	        LEFT JOIN business b ON (c.business_id = b.id)
 	        LEFT JOIN dispatch d ON (c.dispatch_id = d.id)
@@ -930,7 +980,7 @@ sub search {
 		   ct.occupation, ct.mobile, ct.gender, ct.typeofcontact
 		   FROM $form->{db} c
 	        JOIN contact ct ON (ct.trans_id = c.id)
-		JOIN address ad ON (ad.trans_id = c.id)
+		|.$form->address_join('ad', 'c.id').qq|
 		JOIN $ar a ON (a.$form->{db}_id = c.id)
 	        LEFT JOIN business b ON (c.business_id = b.id)
 	        LEFT JOIN dispatch d ON (c.dispatch_id = d.id)
@@ -966,7 +1016,7 @@ sub search {
 		   ct.occupation, ct.mobile, ct.gender, ct.typeofcontact
 		  FROM $form->{db} c
 	        JOIN contact ct ON (ct.trans_id = c.id)
-		JOIN address ad ON (ad.trans_id = c.id)
+		|.$form->address_join('ad', 'c.id').qq|
 		JOIN oe o ON (o.$form->{db}_id = c.id)
 	        LEFT JOIN business b ON (c.business_id = b.id)
 	        LEFT JOIN dispatch d ON (c.dispatch_id = d.id)
@@ -1002,7 +1052,7 @@ sub search {
 		   ct.occupation, ct.mobile, ct.gender, ct.typeofcontact
 		  FROM $form->{db} c
 	        JOIN contact ct ON (ct.trans_id = c.id)
-		JOIN address ad ON (ad.trans_id = c.id)
+		|.$form->address_join('ad', 'c.id').qq|
 		JOIN oe o ON (o.$form->{db}_id = c.id)
 	        LEFT JOIN business b ON (c.business_id = b.id)
 	        LEFT JOIN dispatch d ON (c.dispatch_id = d.id)
@@ -1247,7 +1297,7 @@ sub get_history {
 		    WHERE a.curr = ex.curr
 		    AND a.transdate = ex.transdate) AS exchangerate
 	      FROM $form->{db} ct
-	      JOIN address ad ON (ad.trans_id = ct.id)
+	      |.$form->address_join('ad', 'ct.id').qq|
 	      JOIN $table a ON (a.$form->{db}_id = ct.id)
 	      $invjoin
 	      JOIN parts p ON (p.id = i.parts_id)

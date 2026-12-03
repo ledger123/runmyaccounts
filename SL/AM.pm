@@ -387,7 +387,10 @@ sub get_warehouse {
 
   $form->{id} *= 1;
 
-  my $query = qq|SELECT w.description, a.address1, a.address2, a.city,
+  my $query = qq|SELECT w.description, a.address1, a.address2,
+                 a.street_name AS streetname,
+                 a.building_number AS buildingnumber,
+                 a.city,
                  a.state, a.zipcode, a.country
                  FROM warehouse w
 		 JOIN address a ON (a.trans_id = w.id)
@@ -450,9 +453,14 @@ sub save_warehouse {
 	      WHERE id = $form->{id}|;
   $dbh->do($query) || $form->dberror($query);
 
+  my ($wh_street, $wh_building) = $form->resolve_address_parts(
+    $form->{streetname}, $form->{buildingnumber}, $form->{address1});
+  my $wh_address1 = $form->compose_addressline($wh_street, $wh_building);
   $query = qq|UPDATE address SET
-              address1 = |.$dbh->quote($form->{address1}).qq|,
+              address1 = |.$dbh->quote($wh_address1).qq|,
               address2 = |.$dbh->quote($form->{address2}).qq|,
+              street_name = |.$dbh->quote($wh_street).qq|,
+              building_number = |.$dbh->quote($wh_building).qq|,
               city = |.$dbh->quote($form->{city}).qq|,
               state = |.$dbh->quote($form->{state}).qq|,
               zipcode = |.$dbh->quote($form->{zipcode}).qq|,
@@ -1336,17 +1344,34 @@ sub update_recurring {
 }
 
 sub check_access {
-	my ($self, $form, $folders, $errormessage) = @_;
+	my ($self, $form, $folders, $errormessage, $owntemplates) = @_;
 
 	$errormessage ||= 'Access Denied!';
 	$form->error("$form->{file}: $errormessage") unless @$folders;
-	my $folderstring = join "|^", @$folders;
 	$_ = $form->{file};
 	s|\w+/\.\./||;
 	s|~||g;
 	s|\.+/||g;
 	s|//|/|g;
-	$form->error("$_: $errormessage") unless /^$folderstring/ and -f $_;
+	# hidden files (.htaccess etc.) are web server configuration, not templates
+	$form->error("$_: $errormessage") if m{(^|/)\.};
+
+	# templates: only this company's own template directory, optionally one
+	# language subdirectory (templates/<company>/<language code>/), a plain
+	# filename and only recognized template extensions - never someone
+	# else's company folder, never arbitrary files.
+	# css/ is deliberately NOT editable here: it is shared by every company,
+	# so letting any company's user write to it would affect all tenants.
+	my $allowed = 0;
+	for my $folder (@$folders) {
+		next unless $folder eq 'templates';
+		$allowed = 1
+		  if defined($owntemplates)
+		  && length($owntemplates)
+		  && /^\Q$owntemplates\E\/(?:[\w-]+\/)?[\w-]+\.(html|tex|txt|text|eps|xmp|map)$/;
+	}
+
+	$form->error("$_: $errormessage") unless $allowed and -f $_;
 	$form->{file} = $_;
 }
 
@@ -1355,7 +1380,7 @@ sub load_template {
   shift;
 
   $self->check_access(@_);
-  open(TEMPLATE, "$form->{file}") or $form->error("$form->{file} : $!");
+  open(TEMPLATE, '<', $form->{file}) or $form->error("$form->{file} : $!");
 
   while (<TEMPLATE>) {
     $form->{body} .= $_;
@@ -1371,7 +1396,7 @@ sub save_template {
   shift;
 
   $self->check_access(@_);
-  open(TEMPLATE, ">$form->{file}") or $form->error("$form->{file} : $!");
+  open(TEMPLATE, '>', $form->{file}) or $form->error("$form->{file} : $!");
 
   # strip 
   $form->{body} =~ s/\r//g;
@@ -1463,8 +1488,10 @@ sub save_defaults {
     $sth->finish;
   }
 
-  # optional
-  for (split / /, $form->{optional}) {
+  # Both interfaces submit the structured company address.
+  my %optional = map { $_ => 1 } split / /, $form->{optional};
+  $optional{$_} = 1 for qw(street_name building_number);
+  for (sort keys %optional) {
     $delsth->execute($_) || $form->dberror;
     if ($form->{$_}) {
       $sth->execute($_, $form->{$_}) || $form->dberror;
@@ -1942,7 +1969,7 @@ sub company_defaults {
   # connect to database
   my $dbh = $form->dbconnect($myconfig);
 
-  my %defaults = $form->get_defaults($dbh, \@{['company','address']});
+  my %defaults = $form->get_defaults($dbh, \@{['company', 'address', 'street_name', 'building_number']});
   for (keys %defaults) { $form->{$_} = $defaults{$_} }
 
   $dbh->disconnect;
@@ -2003,7 +2030,10 @@ sub get_bank {
   $query = qq|SELECT c.accno, c.description,
               bk.name, bk.iban, bk.bic, bk.membernumber, bk.dcn, bk.rvc,
               bk.qriban, bk.strdbkginf, bk.invdescriptionqr,
-	      ad.address1, ad.address2, ad.city,
+	      ad.address1, ad.address2,
+	      ad.street_name AS streetname,
+	      ad.building_number AS buildingnumber,
+	      ad.city,
               ad.state, ad.zipcode, ad.country,
 	      l.description AS translation
 	      FROM chart c
@@ -2083,9 +2113,14 @@ sub save_bank {
       $dbh->do($query) || $form->dberror($query);
     }
 
+    my ($bk_street, $bk_building) = $form->resolve_address_parts(
+      $form->{streetname}, $form->{buildingnumber}, $form->{address1});
+    my $bk_address1 = $form->compose_addressline($bk_street, $bk_building);
     $query = qq|UPDATE address SET
-		address1 = |.$dbh->quote($form->{address1}).qq|,
+		address1 = |.$dbh->quote($bk_address1).qq|,
 		address2 = |.$dbh->quote($form->{address2}).qq|,
+		street_name = |.$dbh->quote($bk_street).qq|,
+		building_number = |.$dbh->quote($bk_building).qq|,
 		city = |.$dbh->quote($form->{city}).qq|,
 		state = |.$dbh->quote($form->{state}).qq|,
 		zipcode = |.$dbh->quote($form->{zipcode}).qq|,

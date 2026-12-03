@@ -69,14 +69,6 @@ sub startup {
 
     $auth->any('/pvr/start')    ->to('PVR#start');
     $auth->any('/pvr/generate') ->to('PVR#generate');
-
-    
-    $auth->any('/admin/backup_restore/start')
-        ->to('Admin::BackupRestore#start')->name('admin_br_start');
-    $auth->any('/admin/backup_restore/backup/:dbname')
-        ->to('Admin::BackupRestore#backup')->name('admin_br_backup');
-    $auth->any('/admin/backup_restore/restore')
-        ->to('Admin::BackupRestore#restore')->name('admin_br_restore');
 }
 
 

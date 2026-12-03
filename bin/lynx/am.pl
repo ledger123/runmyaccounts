@@ -1766,15 +1766,19 @@ sub display_form {
   
   $form->error("$!: $form->{file}") unless -f $form->{file};
 
-  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'));
+  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates});
 
   $form->{title} = $form->{file};
 
   $form->{body} =~ s/<%include (.*?)%>/<a href=$form->{script}\?action=display_form&file=$myconfig{templates}\/$form->{code}\/$1&path=$form->{path}&login=$form->{login}>$1<\/a>/g;
 
-  # if it is anything but html
+  # if it is anything but html, escape it before showing it in <pre> - it's
+  # untrusted template content, not markup this page is allowed to render
   if ($form->{file} !~ /\.html$/) {
-    $form->{body} = "<pre>\n$form->{body}\n</pre>";
+    (my $body = $form->{body}) =~ s/&/&amp;/g;
+    $body =~ s/</&lt;/g;
+    $body =~ s/>/&gt;/g;
+    $form->{body} = "<pre>\n$body\n</pre>";
   }
     
   $form->header;
@@ -1811,7 +1815,7 @@ $form->{body}
 
 sub edit_template {
 
-  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'));
+  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates});
 
   $form->{title} = $locale->text('Edit Template');
   # convert &nbsp to &amp;nbsp;
@@ -1855,7 +1859,7 @@ $form->{body}
 
 sub save_template {
 
-  AM->save_template(\%$form, \@accessfolders, $locale->text('Access Denied!'));
+  AM->save_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates});
   $form->redirect($locale->text('Template saved!'));
   
 }
@@ -2077,6 +2081,14 @@ sub defaults {
 	<tr valign=top>
 	  <th align=right>|.$locale->text('Address').qq|</th>
 	  <td><textarea name=address rows=3 cols=35>$form->{address}</textarea></td>
+	</tr>
+	<tr valign=top>
+	  <th align=right>|.$locale->text('Street').qq|</th>
+	  <td><input name=street_name size=35 maxlength=70 value="|.$form->quote($form->{street_name}).qq|"></td>
+	</tr>
+	<tr valign=top>
+	  <th align=right>|.$locale->text('Building No.').qq|</th>
+	  <td><input name=building_number size=16 maxlength=16 value="|.$form->quote($form->{building_number}).qq|"></td>
 	</tr>
 	<tr>
 	  <th align=right>|.$locale->text('Phone').qq|</th>
@@ -2778,6 +2790,14 @@ sub warehouse_header {
   <tr>
     <th></th>
     <td><input name=address2 size=35 maxlength=32 value="|.$form->quote($form->{address2}).qq|"></td>
+  </tr>
+  <tr>
+    <th align=right nowrap>|.$locale->text('Street').qq|</th>
+    <td><input name=streetname size=35 maxlength=70 value="|.$form->quote($form->{streetname}).qq|"></td>
+  </tr>
+  <tr>
+    <th align=right nowrap>|.$locale->text('Building No.').qq|</th>
+    <td><input name=buildingnumber size=10 maxlength=16 value="|.$form->quote($form->{buildingnumber}).qq|"></td>
   </tr>
   <tr>
     <th align=right nowrap>|.$locale->text('City').qq|</th>
@@ -3904,6 +3924,14 @@ sub bank_header {
 	<tr>
 	  <th></th>
 	  <td><input name=address2 size=32 maxlength=32 value="|.$form->quote($form->{address2}).qq|"></td>
+	</tr>
+	<tr>
+	  <th align=right nowrap>|.$locale->text('Street').qq|</th>
+	  <td><input name=streetname size=32 maxlength=70 value="|.$form->quote($form->{streetname}).qq|"></td>
+	</tr>
+	<tr>
+	  <th align=right nowrap>|.$locale->text('Building No.').qq|</th>
+	  <td><input name=buildingnumber size=10 maxlength=16 value="|.$form->quote($form->{buildingnumber}).qq|"></td>
 	</tr>
 	<tr>
 	  <th align=right nowrap>|.$locale->text('City').qq|</th>

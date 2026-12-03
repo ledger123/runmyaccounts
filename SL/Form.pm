@@ -85,6 +85,9 @@ sub new {
 		for ( keys %$self ) { $self->{$_} = unescape( "", $self->{$_} ) }
 	}
 
+	# the output destination (file or pipe) is only ever set by the application
+	delete $self->{OUT};
+
 	if ( substr( $self->{action}, 0, 1 ) !~ /( |\.)/ ) {
 		$self->{action} = lc $self->{action};
 		$self->{action} =~ s/( |-|,|\#|\/|\.$)/_/g;
@@ -92,8 +95,8 @@ sub new {
 
 	$self->{menubar} = 1 if $self->{path} =~ /lynx/i;
 
-	$self->{version}   = "2.8.52";
-	$self->{dbversion} = "2.8.52";
+	$self->{version}   = "2.8.53";
+	$self->{dbversion} = "2.8.53";
     $self->{dateoffset} = 3652;
 
 	bless $self, $type;
@@ -3400,7 +3403,14 @@ sub redirect {
 			$self->{callback} .= "&encpassword=$self->{encpassword}";
 		}
 		my ( $script, $argv ) = split( /\?/, $self->{callback} );
-		exec( "perl", $script, $argv );
+
+		# callback comes from the request: only re-run one of the frontend
+		# scripts, never pass perl switches (-e, -M) or other files to perl
+		if ( $script =~ /^[a-z]+\.pl$/ && -f $script && -f "bin/mozilla/$script" ) {
+			exec( "perl", $script, $argv );
+		}
+
+		$self->info($msg);
 
 	}
 	else {
@@ -3476,6 +3486,25 @@ sub dbclean {
 	my ( $self, $value ) = @_;
 	$value =~ s/'//g;
 	return $value;
+}
+
+# A customer/vendor may have more than one row in address, because imports and
+# older saves insert a new row instead of replacing the existing one. Joining
+# address directly on trans_id therefore multiplies report rows. This builds a
+# join picking exactly one address: the one with the most fields filled in,
+# falling back to the newest id when several are equally complete.
+sub address_join {
+	my ( $self, $alias, $trans_id ) = @_;
+
+	my $filled = join ' + ',
+	  map { "CASE WHEN COALESCE(adx.$_, '') <> '' THEN 1 ELSE 0 END" }
+	  qw(address1 address2 city state zipcode country);
+
+	return qq|LEFT JOIN address $alias ON ($alias.id = (SELECT adx.id
+		    FROM address adx
+		    WHERE adx.trans_id = $trans_id
+		    ORDER BY ($filled) DESC, adx.id DESC
+		    LIMIT 1))|;
 }
 
 sub format_amount {
@@ -3638,13 +3667,19 @@ sub parse_template {
 
 	$self->{debuglatex} = $debuglatex;
 
-	if ( -f "$self->{templates}/$self->{language_code}/$self->{IN}" ) {
-		open( IN, "$self->{templates}/$self->{language_code}/$self->{IN}" )
+	# IN, language_code and fileid come from the request and end up in file
+	# names and in the shell commands (latex, dvips, mv) further down
+	$self->error("Invalid template!") unless $self->{IN} =~ /^[\w-]+(\.[\w-]+)*$/;
+	my $language_code = ( $self->{language_code} =~ /^[\w-]+$/ ) ? $self->{language_code} : "";
+	( my $fileidsuffix = $self->{fileid} ) =~ s/\W+//g;
+
+	if ( -f "$self->{templates}/$language_code/$self->{IN}" ) {
+		open( IN, '<', "$self->{templates}/$language_code/$self->{IN}" )
 		  or $self->error(
-			"$self->{templates}/$self->{language_code}/$self->{IN} : $!");
+			"$self->{templates}/$language_code/$self->{IN} : $!");
 	}
 	else {
-		open( IN, "$self->{templates}/$self->{IN}" )
+		open( IN, '<', "$self->{templates}/$self->{IN}" )
 		  or $self->error("$self->{templates}/$self->{IN} : $!");
 	}
 
@@ -3655,7 +3690,7 @@ sub parse_template {
 	# for postscript we store a copy in a temporary file
 	my $fileid  = time;
 	my $tmpfile = $self->{IN};
-	$tmpfile =~ s/\./_$self->{fileid}./ if $self->{fileid};
+	$tmpfile =~ s/\./_$fileidsuffix./ if $fileidsuffix;
 	$self->{tmpfile} = "$tmppath/${fileid}_${tmpfile}";
 
 	if ( $self->{format} =~ /(postscript|pdf)/ || $self->{media} eq 'email' ) {
@@ -3664,7 +3699,7 @@ sub parse_template {
 	}
 
 	if ( $self->{OUT} ) {
-		open( OUT, "$self->{OUT}" ) or $self->error("$self->{OUT} : $!");
+		$self->open_out( $self->{OUT}, $tmppath ) or $self->error("$self->{OUT} : $!");
 	}
 	else {
 		open( OUT, ">-" ) or $self->error("STDOUT : $!");
@@ -3910,19 +3945,20 @@ sub parse_template {
 
 				# remove / .. for security reasons
 				$var =~ s/(\/|\.\.)//g;
+				$var =~ s/^\s+|\s+$//g;
 
 				# assume loop after 10 includes of the same file
 				next if $include{$var} > 10;
 
 				unless (
-					open( INC, "$self->{templates}/$self->{language_code}/$var"
+					open( INC, '<', "$self->{templates}/$language_code/$var"
 					)
 				  )
 				{
 					$err = $!;
 					$self->cleanup;
 					$self->error(
-						"$self->{templates}/$self->{language_code}/$var : $err"
+						"$self->{templates}/$language_code/$var : $err"
 					);
 				}
 				unshift( @_, <INC> );
@@ -4083,7 +4119,7 @@ sub parse_template {
 				$mail->{message} .= "$br\n-- $br\n$myconfig->{signature}\n$br"
 				  if $myconfig->{signature};
 
-				unless ( open( IN, $self->{tmpfile} ) ) {
+				unless ( open( IN, '<', $self->{tmpfile} ) ) {
 					$err = $!;
 					$self->cleanup;
 					$self->error("$self->{tmpfile} : $err");
@@ -4125,7 +4161,7 @@ sub parse_template {
 		else {
 
 			$self->{OUT} = $out;
-			unless ( open( IN, $self->{tmpfile} ) ) {
+			unless ( open( IN, '<', $self->{tmpfile} ) ) {
 				$err = $!;
 				$self->cleanup;
 				$self->error("$self->{tmpfile} : $err");
@@ -4136,7 +4172,7 @@ sub parse_template {
 			chdir("$self->{cwd}");
 
 			if ( $self->{OUT} ) {
-				unless ( open( OUT, $self->{OUT} ) ) {
+				unless ( $self->open_out( $self->{OUT}, $tmppath ) ) {
 					$err = $!;
 					$self->cleanup;
 					$self->error("$self->{OUT} : $err");
@@ -4170,6 +4206,46 @@ Content-Disposition: attachment; filename="$self->{tmpfile}"\n\n|;
 
 	}
 
+}
+
+# OUT can still reach the form from the request (e.g. a restored previousform),
+# so only the destinations the application builds itself are accepted: the
+# configured sendmail and printer commands, and plain files in the spool or
+# tmp directory. Returns the mode and target for a 3-arg open, or nothing.
+sub out_destination {
+	my ( $self, $out, @dirs ) = @_;
+
+	if ( $out =~ /^\s*\|\s*(\S.*?)\s*$/s ) {
+		my $command = $1;
+		for my $allowed ( $main::sendmail, map { "| $_" } values %main::printer ) {
+			next unless defined $allowed && $allowed =~ /^\s*\|?\s*(\S.*?)\s*$/s;
+			my $template = $1;
+
+			# printer commands may contain <%fax%> etc., filled in from the form
+			my $pattern = join '[\w .+@/:,-]*', map { quotemeta } split /<%.*?%>/, $template, -1;
+			return ( '|-', $command ) if $command =~ /^$pattern\z/;
+		}
+	}
+	elsif ( $out =~ /^\s*>\s*(.+?)\s*$/s ) {
+		my $file = $1;
+		for my $dir ( grep { defined && length } $main::spool, @dirs ) {
+			return ( '>', $file ) if $file =~ /^\Q$dir\E\/[\w-]+(\.[\w-]+)*\z/;
+		}
+	}
+
+	return;
+}
+
+# open the OUT filehandle used by parse_template
+sub open_out {
+	my ( $self, $out, @dirs ) = @_;
+
+	my ( $mode, $target ) = $self->out_destination( $out, @dirs );
+	return open( OUT, $mode, $target ) if $mode;
+
+	require Errno;
+	$! = Errno::EINVAL();
+	return 0;
 }
 
 sub string_abbreviate {
@@ -4621,7 +4697,7 @@ sub cleanup {
 
 		my @err = ();
 		if ( -f "$self->{errfile}" ) {
-			open( FH, "$self->{errfile}" );
+			open( FH, '<', "$self->{errfile}" );
 			@err = <FH>;
 			close(FH);
 		}
@@ -4646,7 +4722,7 @@ sub rerun_latex {
 
 	my $a = 0;
 	if ( -f "$self->{errfile}" ) {
-		open( FH, "$self->{errfile}" );
+		open( FH, '<', "$self->{errfile}" );
 		$a = grep /(longtable Warning:|Warning:.*?LastPage)/, <FH>;
 		close(FH);
 	}
@@ -5153,7 +5229,7 @@ sub add_shipto {
 
 	my $shipto;
 	foreach my $item (
-		qw(name address1 address2 city state zipcode country contact phone fax email)
+		qw(name address1 streetname buildingnumber address2 city state zipcode country contact phone fax email)
 	  )
 	{
 		if ( $self->{"shipto$item"} ne "" ) {
@@ -5162,13 +5238,25 @@ sub add_shipto {
 	}
 
 	if ($shipto) {
+		my ( $shipto_street, $shipto_building ) =
+		  $self->resolve_address_parts(
+		    $self->{shiptostreetname},
+		    $self->{shiptobuildingnumber},
+		    $self->{shiptoaddress1},
+		  );
+                my $shipto_address1 =
+                  $self->compose_addressline( $shipto_street, $shipto_building );
 		my $query = qq|INSERT INTO shipto (trans_id, shiptoname, shiptoaddress1,
-                   shiptoaddress2, shiptocity, shiptostate,
+                   shiptoaddress2,
+                   shiptostreet_name, shiptobuilding_number,
+                   shiptocity, shiptostate,
 		   shiptozipcode, shiptocountry, shiptocontact,
 		   shiptophone, shiptofax, shiptoemail) VALUES ($id, |
 		  . $dbh->quote( $self->{shiptoname} ) . qq|, |
-		  . $dbh->quote( $self->{shiptoaddress1} ) . qq|, |
+		  . $dbh->quote($shipto_address1) . qq|, |
 		  . $dbh->quote( $self->{shiptoaddress2} ) . qq|, |
+		  . $dbh->quote( $shipto_street ) . qq|, |
+		  . $dbh->quote( $shipto_building ) . qq|, |
 		  . $dbh->quote( $self->{shiptocity} ) . qq|, |
 		  . $dbh->quote( $self->{shiptostate} ) . qq|, |
 		  . $dbh->quote( $self->{shiptozipcode} ) . qq|, |
@@ -6275,6 +6363,13 @@ sub get_partsgroup {
 
 }
 
+sub valid_spoolfile {
+	my ( $self, $name ) = @_;
+
+	return 0 unless defined $name;
+	return $name =~ /^[A-Za-z0-9_-]+\.(pdf|ps)$/ ? 1 : 0;
+}
+
 sub update_status {
 	my ( $self, $myconfig ) = @_;
 
@@ -6285,23 +6380,20 @@ sub update_status {
 	my $dbh = $self->dbconnect_noauto($myconfig);
 
 	my %queued = split / +/, $self->{queued};
-	my $spoolfile =
-	  ( $queued{ $self->{formname} } )
-	  ? "'$queued{$self->{formname}}'"
-	  : 'NULL';
+	my $spoolfile = $queued{ $self->{formname} };
+	$spoolfile = undef unless $self->valid_spoolfile($spoolfile);
+
 	my $query = qq|DELETE FROM status
- 	         WHERE formname = '$self->{formname}'
-	         AND trans_id = $self->{id}|;
-	$dbh->do($query) || $self->dberror($query);
+ 	         WHERE formname = ?
+	         AND trans_id = ?|;
+	$dbh->do($query, undef, $self->{formname}, $self->{id}) || $self->dberror($query);
 
 	my $printed = ( $self->{printed} =~ /$self->{formname}/ ) ? "1" : "0";
 	my $emailed = ( $self->{emailed} =~ /$self->{formname}/ ) ? "1" : ( $self->{mark_as_sent} =~ /$self->{formname}/ ) ? "1" : "0";
 
 	$query = qq|INSERT INTO status (trans_id, printed, emailed,
-	      spoolfile, formname) VALUES ($self->{id}, '$printed',
-	      '$emailed', $spoolfile,
-	      '$self->{formname}')|;
-	$dbh->do($query) || $self->dberror($query);
+	      spoolfile, formname) VALUES (?, ?, ?, ?, ?)|;
+	$dbh->do($query, undef, $self->{id}, $printed, $emailed, $spoolfile, $self->{formname}) || $self->dberror($query);
 
 	$dbh->commit;
 	$dbh->disconnect;
@@ -6331,12 +6423,11 @@ sub save_status {
 			$printed = ( $self->{printed} =~ /$formname/ ) ? "1" : "0";
 			$emailed = ( $self->{emailed} =~ /$formname/ ) ? "1" : "0";
 
-			if ( $queued{$formname} ) {
+			if ( $queued{$formname} && $self->valid_spoolfile($queued{$formname}) ) {
 				$query = qq|INSERT INTO status (trans_id, printed, emailed,
 		    spoolfile, formname)
-		    VALUES ($self->{id}, '$printed', '$emailed',
-		    '$queued{$formname}', '$formname')|;
-				$dbh->do($query) || $self->dberror($query);
+		    VALUES (?, ?, ?, ?, ?)|;
+				$dbh->do($query, undef, $self->{id}, $printed, $emailed, $queued{$formname}, $formname) || $self->dberror($query);
 			}
 
 			$formnames  =~ s/$formname//;
@@ -7317,6 +7408,64 @@ sub save_lastused {
     } else {
         $dbs->query( "INSERT INTO lastused (report, cols, login) VALUES (?, ?, ?)", $report, $colslist, $self->{login} );
     }
+}
+
+
+# Split a legacy free-form address line into ($streetName, $buildingNumber)
+# by scanning tokens from the end;
+# the last whitespace-separated token that starts with a digit is the
+# building number, and the remaining tokens (in original order) are joined
+# back into the street name. If no token starts with a digit, the trimmed
+# line becomes the street name and the building number is undef. Empty or
+# undef input returns ( undef, undef ).
+sub split_addressline {
+	my ( $self, $line ) = @_;
+
+	return ( undef, undef ) unless defined $line;
+
+	my $trimmed = $line;
+	$trimmed =~ s/^\s+//;
+	$trimmed =~ s/\s+$//;
+	$trimmed =~ s/\s+/ /g;
+	return ( undef, undef ) if $trimmed eq '';
+
+	my @tokens = split / /, $trimmed;
+	for ( my $i = $#tokens ; $i >= 0 ; $i-- ) {
+		next unless $tokens[$i] =~ /^\d/;
+		my $building = $tokens[$i];
+		my @rest     = ( @tokens[ 0 .. $i - 1 ], @tokens[ $i + 1 .. $#tokens ] );
+		my $street   = join( ' ', @rest );
+		$street = undef if $street eq '';
+		return ( $street, $building );
+	}
+
+	return ( $trimmed, undef );
+}
+
+# Resolve the structured ($streetName, $buildingNumber) pair for save
+# paths where structured fields are now the source of truth.
+sub resolve_address_parts {
+	my ( $self, $form_street, $form_building, $legacy_address ) = @_;
+
+	return $self->split_addressline($legacy_address)
+	  unless defined $form_street || defined $form_building;
+
+	my $has_form_street   = defined $form_street   && $form_street   ne '';
+	my $has_form_building = defined $form_building && $form_building ne '';
+
+	return (
+		$has_form_street   ? $form_street   : undef,
+		$has_form_building ? $form_building : undef,
+	);
+}
+
+sub compose_addressline {
+	my ( $self, $street, $building ) = @_;
+
+	my @parts = grep { defined $_ && $_ ne '' } ( $street, $building );
+	return undef unless @parts;
+
+	return join( ' ', @parts );
 }
 
 
