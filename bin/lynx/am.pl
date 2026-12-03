@@ -1766,7 +1766,7 @@ sub display_form {
   
   $form->error("$!: $form->{file}") unless -f $form->{file};
 
-  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates}, ($myconfig{acs} !~ /System--System/));
+  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates});
 
   $form->{title} = $form->{file};
 
@@ -1815,7 +1815,7 @@ $form->{body}
 
 sub edit_template {
 
-  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates}, ($myconfig{acs} !~ /System--System/));
+  AM->load_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates});
 
   $form->{title} = $locale->text('Edit Template');
   # convert &nbsp to &amp;nbsp;
@@ -1859,7 +1859,7 @@ $form->{body}
 
 sub save_template {
 
-  AM->save_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates}, ($myconfig{acs} !~ /System--System/));
+  AM->save_template(\%$form, \@accessfolders, $locale->text('Access Denied!'), $myconfig{templates});
   $form->redirect($locale->text('Template saved!'));
   
 }

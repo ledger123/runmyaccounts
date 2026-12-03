@@ -13,6 +13,8 @@ $noreply = 'noreply@munshi10.net';
 # Administration > Change Password; this setting only guards the very
 # first login (e.g. a fresh install, a restored server, or a deleted
 # members.db).
+# It is stored here in plain text: after the first successful admin login
+# set it back to "" - it is no longer needed once members.db holds the hash.
 $admin_password = "";
 
 $ip_whitelist = "31.216.40.164";

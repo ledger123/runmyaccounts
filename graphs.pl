@@ -224,15 +224,10 @@ sub check_password {
       }
     }
   } else {
-    # No password configured for this user: never treat that as "no check
-    # needed". Deny access outright instead of silently letting the
-    # request through from any IP.
-    if ($ENV{HTTP_USER_AGENT}) {
-      require "$form->{path}/pw.pl";
-      &getpassword;
-    } else {
-      $form->error($locale->text('Access Denied!'));
-    }
+    # No password configured for this user (or unknown login): never treat
+    # that as "no check needed". Deny outright - a password prompt would be
+    # pointless, no password could ever match an empty one.
+    $form->error($locale->text('Access Denied!'));
     exit;
   }
 }

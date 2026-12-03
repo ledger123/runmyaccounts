@@ -3362,7 +3362,8 @@ sub do_print_reminder {
 
 			if ( $form->{media} eq 'queue' ) {
 				($filename) = $dbh->selectrow_array(
-					"SELECT spoolfile FROM status WHERE trans_id = $form->{id}"
+					"SELECT spoolfile FROM status WHERE trans_id = ?",
+					undef, $form->{id}
 				);
 
 				if ($filename && $form->valid_spoolfile($filename)) {
@@ -3392,8 +3393,8 @@ sub do_print_reminder {
 					id        => $form->{id}
 				);
 				$dbh->do(
-					qq|UPDATE status SET spoolfile=? WHERE trans_id = $form->{id}|,
-					undef, $filename
+					qq|UPDATE status SET spoolfile=? WHERE trans_id = ?|,
+					undef, $filename, $form->{id}
 				);
 			}
   			$form->parse_template(\%myconfig, $tmppath, $debuglatex, $noreply, $apikey);

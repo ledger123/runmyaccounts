@@ -1117,7 +1117,8 @@ sub check_password {
       exit;
     }
 
-    if (crypt($form->{password}, 'ro') ne crypt($admin_password, 'ro')) {
+    # compare the full strings: DES crypt() only looks at the first 8 chars
+    if ($form->{password} ne $admin_password) {
       &getpassword;
       exit;
     }
