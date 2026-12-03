@@ -1770,15 +1770,20 @@ sub display_form {
 
   $form->{title} = $form->{file};
 
-  $form->{body} =~ s/<%include (.*?)%>/<a href=$form->{script}\?action=display_form&file=$myconfig{templates}\/$form->{code}\/$1&path=$form->{path}&login=$form->{login}>$1<\/a>/g;
+  my $includelink = sub { qq|<a href=$form->{script}?action=display_form&file=$myconfig{templates}/$form->{code}/$_[0]&path=$form->{path}&login=$form->{login}>$_[0]</a>| };
 
   # if it is anything but html, escape it before showing it in <pre> - it's
-  # untrusted template content, not markup this page is allowed to render
+  # untrusted template content, not markup this page is allowed to render.
+  # Escape first, then turn <%include file%> into links, otherwise the
+  # escaping would also break the links (they'd show up as plain text).
   if ($form->{file} !~ /\.html$/) {
     (my $body = $form->{body}) =~ s/&/&amp;/g;
     $body =~ s/</&lt;/g;
     $body =~ s/>/&gt;/g;
+    $body =~ s/&lt;%include (.*?)%&gt;/$includelink->($1)/ge;
     $form->{body} = "<pre>\n$body\n</pre>";
+  } else {
+    $form->{body} =~ s/<%include (.*?)%>/$includelink->($1)/ge;
   }
     
   $form->header;
