@@ -1344,11 +1344,10 @@ sub update_recurring {
 }
 
 sub check_access {
-	my ($self, $form, $folders, $errormessage) = @_;
+	my ($self, $form, $folders, $errormessage, $owntemplates) = @_;
 
 	$errormessage ||= 'Access Denied!';
 	$form->error("$form->{file}: $errormessage") unless @$folders;
-	my $folderstring = join "|^", @$folders;
 	$_ = $form->{file};
 	s|\w+/\.\./||;
 	s|~||g;
@@ -1356,7 +1355,23 @@ sub check_access {
 	s|//|/|g;
 	# hidden files (.htaccess etc.) are web server configuration, not templates
 	$form->error("$_: $errormessage") if m{(^|/)\.};
-	$form->error("$_: $errormessage") unless /^$folderstring/ and -f $_;
+
+	# templates: only this company's own template directory, optionally one
+	# language subdirectory (templates/<company>/<language code>/), a plain
+	# filename and only recognized template extensions - never someone
+	# else's company folder, never arbitrary files.
+	# css/ is deliberately NOT editable here: it is shared by every company,
+	# so letting any company's user write to it would affect all tenants.
+	my $allowed = 0;
+	for my $folder (@$folders) {
+		next unless $folder eq 'templates';
+		$allowed = 1
+		  if defined($owntemplates)
+		  && length($owntemplates)
+		  && /^\Q$owntemplates\E\/(?:[\w-]+\/)?[\w-]+\.(html|tex|txt|text|eps|xmp|map)$/;
+	}
+
+	$form->error("$_: $errormessage") unless $allowed and -f $_;
 	$form->{file} = $_;
 }
 
