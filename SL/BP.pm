@@ -555,10 +555,10 @@ sub delete_spool {
 
   if ($rc) {
     foreach my $i (1 .. $form->{rowcount}) {
-      $_ = qq|$spool/$form->{"spoolfile_$i"}|;
-      if ($form->{"ndx_$i"}) {
-	unlink;
-      }
+      # spoolfile_N comes from the request: only delete plain spool file names
+      next unless $form->{"ndx_$i"};
+      next unless $form->valid_spoolfile($form->{"spoolfile_$i"});
+      unlink qq|$spool/$form->{"spoolfile_$i"}|;
     }
   }
 
@@ -591,10 +591,13 @@ sub print_spool {
   open(OUT, $form->{OUT}) or $form->error("$form->{OUT} : $!");
   binmode(OUT);
   
+  # spoolfile comes from the request: only plain spool file names, and a
+  # 3-arg open so the name can never be interpreted as a pipe/mode
+  $form->error("$form->{spoolfile} : Access Denied!") unless $form->valid_spoolfile($form->{spoolfile});
   $spoolfile = qq|$spool/$form->{spoolfile}|;
-  
+
   # send file to printer
-  open(IN, $spoolfile) or $form->error("$spoolfile : $!");
+  open(IN, '<', $spoolfile) or $form->error("$spoolfile : $!");
   binmode(IN);
 
   while (<IN>) {
